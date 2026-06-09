@@ -14,6 +14,7 @@
 import {
 	type ExtensionAPI,
 	type ExtensionContext,
+	getAgentDir,
 	type ImageContent,
 	isReadToolResult,
 	type ReadToolResultEvent,
@@ -26,24 +27,27 @@ import {
 	complete,
 	type TextContent,
 } from "@earendil-works/pi-ai";
+import { readFile, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 
-const VISION_PROXY_CUSTOM_TYPE = "vision-proxy-state";
+const CONFIG_PATH = join(getAgentDir(), "vision-proxy.json");
 
-interface VisionProxyState {
+interface VisionProxyConfig {
 	visionProvider: string;
 	visionModelId: string;
 }
 
-function getState(entries: Iterable<any>): VisionProxyState | undefined {
-	for (const entry of entries) {
-		if (
-			entry.type === "custom" &&
-			entry.customType === VISION_PROXY_CUSTOM_TYPE
-		) {
-			return entry.data as VisionProxyState;
-		}
+async function loadConfig(): Promise<VisionProxyConfig | undefined> {
+	try {
+		const raw = await readFile(CONFIG_PATH, "utf-8");
+		return JSON.parse(raw) as VisionProxyConfig;
+	} catch {
+		return undefined;
 	}
-	return undefined;
+}
+
+async function saveConfig(config: VisionProxyConfig): Promise<void> {
+	await writeFile(CONFIG_PATH, JSON.stringify(config, null, 2) + "\n", "utf-8");
 }
 
 function isVisionCapable(model: Model<Api> | undefined): boolean {
@@ -94,12 +98,12 @@ export default function (pi: ExtensionAPI) {
 	let visionProvider: string | undefined;
 	let visionModelId: string | undefined;
 
-	// Restore state on session start
+	// Load config on session start
 	pi.on("session_start", async (_event, ctx) => {
-		const state = getState(ctx.sessionManager.getEntries());
-		if (state) {
-			visionProvider = state.visionProvider;
-			visionModelId = state.visionModelId;
+		const config = await loadConfig();
+		if (config) {
+			visionProvider = config.visionProvider;
+			visionModelId = config.visionModelId;
 		}
 		updateStatus(ctx);
 	});
@@ -189,11 +193,8 @@ export default function (pi: ExtensionAPI) {
 			visionProvider = provider;
 			visionModelId = modelId;
 
-			// Persist to session
-			pi.appendEntry(VISION_PROXY_CUSTOM_TYPE, {
-				visionProvider,
-				visionModelId,
-			} satisfies VisionProxyState);
+			// Persist to config file
+			await saveConfig({ visionProvider, visionModelId });
 
 			ctx.ui.notify(
 				`Vision model set to ${provider}/${modelId} (${model.name})`,
