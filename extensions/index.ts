@@ -312,13 +312,28 @@ export default function (pi: ExtensionAPI) {
 
 		const descriptions = await describeImages(images, ctx);
 
-		// Prepend descriptions, keep original images
-		return {
-			content: [
-				{ type: "text", text: descriptions.join("\n\n") },
-				...event.content,
-			],
-		};
+		// Replace images with text descriptions
+		const newContent: (TextContent | ImageContent)[] = [];
+		let imgIdx = 0;
+		for (const block of event.content) {
+			if (block.type === "image") {
+				newContent.push({
+					type: "text",
+					text: descriptions[imgIdx] ?? "[Image description unavailable]",
+				});
+				imgIdx++;
+			} else {
+				newContent.push(block);
+			}
+		}
+
+		// Add note that proxy provided descriptions
+		newContent.push({
+			type: "text",
+			text: "[vision-proxy: image replaced with description from configured vision model]",
+		});
+
+		return { content: newContent };
 	});
 
 	// --- Status indicator ---
