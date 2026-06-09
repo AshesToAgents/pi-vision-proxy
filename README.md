@@ -1,6 +1,6 @@
 # pi-vision-proxy
 
-A [pi](https://github.com/mariozechner/pi-coding-agent) extension that proxies images from non-vision-capable models to a selectable vision-capable model.
+A [pi](https://github.com/earendil-works/pi-coding-agent) extension that proxies images from non-vision-capable models to a selectable vision-capable model.
 
 ## Install
 
