@@ -6,10 +6,13 @@ A [pi](https://github.com/mariozechner/pi-coding-agent) extension that proxies i
 
 ```bash
 # Global (user-level)
-pi install /path/to/pi-vision-proxy
+pi install git:github.com/AshesToAgents/pi-vision-proxy
+
+# Project-level (shared with team via .pi/settings.json)
+pi install -l git:github.com/AshesToAgents/pi-vision-proxy
 
 # Try without installing
-pi -e /path/to/pi-vision-proxy
+pi -e git:github.com/AshesToAgents/pi-vision-proxy
 ```
 
 ## What's Included
