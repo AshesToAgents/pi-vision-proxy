@@ -16,8 +16,6 @@ import {
 	type ExtensionContext,
 	getAgentDir,
 	type ImageContent,
-	isReadToolResult,
-	type ReadToolResultEvent,
 } from "@earendil-works/pi-coding-agent";
 import {
 	type Api,
@@ -301,39 +299,47 @@ export default function (pi: ExtensionAPI) {
 		};
 	});
 
-	// --- Intercept images in read tool results ---
-	pi.on("tool_result", async (event: ToolResultEvent, ctx) => {
-		if (!isReadToolResult(event)) return;
-
-		// Skip if current model is vision-capable
+	// --- Replace images with text in LLM context (non-destructive) ---
+	// The context event fires before each LLM call and gives us a deep copy
+	// of messages. We swap ImageContent blocks for text descriptions so the
+	// non-vision model gets usable input, while the stored tool results and
+	// TUI rendering remain untouched (images still display to the user).
+	pi.on("context", async (event, ctx) => {
 		if (isVisionCapable(ctx.model)) return;
 
-		// Check if any content is an image
-		const images = event.content.filter(
-			(c): c is ImageContent => c.type === "image",
-		);
-		if (images.length === 0) return;
+		let modified = false;
 
-		// Describe images and build replacement content
-		const descriptions = await describeImages(images, ctx);
-		const newContent: (TextContent | ImageContent)[] = [];
+		for (const msg of event.messages) {
+			if (msg.role === "toolResult") {
+				const images = msg.content.filter(
+					(c): c is ImageContent => c.type === "image",
+				);
+				if (images.length === 0) continue;
 
-		let imageIdx = 0;
-		for (const block of event.content) {
-			if (block.type === "image") {
-				newContent.push({
-					type: "text",
-					text:
-						descriptions[imageIdx] ??
-						"[Image description unavailable]",
-				});
-				imageIdx++;
-			} else {
-				newContent.push(block);
+				const descriptions = await describeImages(images, ctx);
+				const replaced: (TextContent | ImageContent)[] = [];
+				let imgIdx = 0;
+
+				for (const block of msg.content) {
+					if (block.type === "image") {
+						replaced.push({
+							type: "text",
+							text: descriptions[imgIdx] ?? "[Image description unavailable]",
+						});
+						imgIdx++;
+					} else {
+						replaced.push(block);
+					}
+				}
+
+				msg.content = replaced;
+				modified = true;
 			}
 		}
 
-		return { content: newContent };
+		if (modified) {
+			return { messages: event.messages };
+		}
 	});
 
 	// --- Status indicator ---
