@@ -16,6 +16,7 @@ import {
 	type ExtensionContext,
 	getAgentDir,
 	type ImageContent,
+	isReadToolResult,
 } from "@earendil-works/pi-coding-agent";
 import {
 	type Api,
@@ -299,47 +300,25 @@ export default function (pi: ExtensionAPI) {
 		};
 	});
 
-	// --- Replace images with text in LLM context (non-destructive) ---
-	// The context event fires before each LLM call and gives us a deep copy
-	// of messages. We swap ImageContent blocks for text descriptions so the
-	// non-vision model gets usable input, while the stored tool results and
-	// TUI rendering remain untouched (images still display to the user).
-	pi.on("context", async (event, ctx) => {
+	// --- Add text descriptions to read tool results containing images ---
+	pi.on("tool_result", async (event, ctx) => {
+		if (!isReadToolResult(event)) return;
 		if (isVisionCapable(ctx.model)) return;
 
-		let modified = false;
+		const images = event.content.filter(
+			(c): c is ImageContent => c.type === "image",
+		);
+		if (images.length === 0) return;
 
-		for (const msg of event.messages) {
-			if (msg.role === "toolResult") {
-				const images = msg.content.filter(
-					(c): c is ImageContent => c.type === "image",
-				);
-				if (images.length === 0) continue;
+		const descriptions = await describeImages(images, ctx);
 
-				const descriptions = await describeImages(images, ctx);
-				const replaced: (TextContent | ImageContent)[] = [];
-				let imgIdx = 0;
-
-				for (const block of msg.content) {
-					if (block.type === "image") {
-						replaced.push({
-							type: "text",
-							text: descriptions[imgIdx] ?? "[Image description unavailable]",
-						});
-						imgIdx++;
-					} else {
-						replaced.push(block);
-					}
-				}
-
-				msg.content = replaced;
-				modified = true;
-			}
-		}
-
-		if (modified) {
-			return { messages: event.messages };
-		}
+		// Prepend descriptions, keep original images
+		return {
+			content: [
+				{ type: "text", text: descriptions.join("\n\n") },
+				...event.content,
+			],
+		};
 	});
 
 	// --- Status indicator ---
