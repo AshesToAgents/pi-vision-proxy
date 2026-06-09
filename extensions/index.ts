@@ -59,10 +59,14 @@ async function describeImage(
 	visionModel: Model<Api>,
 	apiKey: string | undefined,
 	headers: Record<string, string> | undefined,
+	contextInfo: string | undefined,
 	signal?: AbortSignal,
 ): Promise<string> {
-	const prompt =
-		"Describe this image in detail. Include all visible text, UI elements, code, diagrams, charts, and visual structure. Be thorough and precise.";
+	const contextSection = contextInfo
+		? `\n\nContext (why this image is being examined):\n${contextInfo}`
+		: "";
+
+	const prompt = `Describe this image in detail. Include all visible text, UI elements, code, diagrams, charts, and visual structure. Be thorough and precise.${contextSection}`;
 
 	const userMessage: Message = {
 		role: "user",
@@ -72,7 +76,7 @@ async function describeImage(
 
 	const context: Context = {
 		systemPrompt:
-			"You are an image description assistant. Describe images precisely and thoroughly for someone who cannot see them. Include all text, numbers, labels, colors, layout, and structural details.",
+			"You are an image description assistant. Describe images precisely and thoroughly for someone who cannot see them. Include all text, numbers, labels, colors, layout, and structural details. If context is provided about why the image is being examined, focus your description on what is relevant to that context.",
 		messages: [userMessage],
 		tools: [],
 	};
@@ -203,10 +207,47 @@ export default function (pi: ExtensionAPI) {
 		},
 	});
 
+	// --- Gather context from recent session history ---
+	function gatherToolResultContext(ctx: ExtensionContext, toolInput: Record<string, unknown>): string {
+		const parts: string[] = [];
+
+		const filePath = toolInput.path as string | undefined;
+		if (filePath) {
+			parts.push(`File read: ${filePath}`);
+		}
+
+		// Walk entries in reverse to find the most recent user prompt and assistant message
+		const entries = ctx.sessionManager.getBranch();
+		for (let i = entries.length - 1; i >= 0; i--) {
+			const entry = entries[i];
+			if (entry.type !== "message") continue;
+			const msg = entry.message;
+
+			if (msg.role === "assistant" && parts.length < 3) {
+				const text = msg.content
+					.filter((b: any) => b.type === "text")
+					.map((b: any) => b.text)
+					.join("\n")
+					.slice(0, 500);
+				if (text) parts.push(`Assistant requested this read:\n${text}`);
+				continue;
+			}
+
+			if (msg.role === "user") {
+				const text = typeof msg.content === "string" ? msg.content : "";
+				if (text) parts.push(`User's request: ${text.slice(0, 300)}`);
+				break; // Stop at the most recent user message
+			}
+		}
+
+		return parts.join("\n\n");
+	}
+
 	// --- Core image description logic ---
 	async function describeImages(
 		images: ImageContent[],
 		ctx: ExtensionContext,
+		contextInfo?: string,
 	): Promise<string[]> {
 		if (!visionProvider || !visionModelId) {
 			return images.map(
@@ -237,11 +278,12 @@ export default function (pi: ExtensionAPI) {
 		const descriptions: string[] = [];
 		for (const image of images) {
 			try {
-				const desc = await describeImage(
+					const desc = await describeImage(
 					image,
 					visionModel,
 					auth.apiKey,
 					auth.headers,
+					contextInfo,
 					ctx.signal,
 				);
 				descriptions.push(`[Image description: ${desc}]`);
@@ -264,8 +306,8 @@ export default function (pi: ExtensionAPI) {
 			return { action: "continue" };
 		}
 
-		// Describe images and append to text
-		const descriptions = await describeImages(event.images, ctx);
+		// Describe images with the user's prompt as context
+		const descriptions = await describeImages(event.images, ctx, event.text || undefined);
 		const imageText = descriptions.join("\n\n");
 
 		return {
@@ -285,12 +327,9 @@ export default function (pi: ExtensionAPI) {
 			return;
 		}
 
-		const descriptions = await describeImages(event.images, ctx);
+		const descriptions = await describeImages(event.images, ctx, event.prompt || undefined);
 		const imageText = descriptions.join("\n\n");
 
-		// Inject description as a persistent message alongside the stripped images.
-		// We can't remove event.images from here, but we inject the description
-		// so the non-vision model gets the text content.
 		return {
 			message: {
 				customType: "vision-proxy-prompt-images",
@@ -310,7 +349,8 @@ export default function (pi: ExtensionAPI) {
 		);
 		if (images.length === 0) return;
 
-		const descriptions = await describeImages(images, ctx);
+		const contextInfo = gatherToolResultContext(ctx, event.input);
+		const descriptions = await describeImages(images, ctx, contextInfo);
 
 		// Replace images with text descriptions
 		const newContent: (TextContent | ImageContent)[] = [];
