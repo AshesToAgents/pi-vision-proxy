@@ -387,7 +387,7 @@ export default function (pi: ExtensionAPI) {
 		} else if (visionProvider && visionModelId) {
 			ctx.ui.setStatus(
 				"vision-proxy",
-				`vision→${visionProvider}/${visionModelId}`,
+				`${ctx.ui.theme.fg("dim", "[VisionProxy]")} ${visionProvider}/${visionModelId}`,
 			);
 		} else {
 			ctx.ui.setStatus(
