@@ -120,40 +120,56 @@ export default function (pi: ExtensionAPI) {
 
 			// Show current config if no args
 			if (!args.trim()) {
-				// Show available vision models
-				const allModels = registry.getAll() as Model<Api>[];
-				const visionModels = allModels.filter((m) =>
+				const availableModels = (registry.getAvailable() as Model<Api>[]).filter((m) =>
 					m.input.includes("image"),
 				);
+				const modelStrings = Array.from(
+					new Set(availableModels.map((m) => `${m.provider}/${m.id}`)),
+				).sort();
 
-				if (visionProvider && visionModelId) {
-					const current = registry.find(visionProvider, visionModelId);
-					ctx.ui.notify(
-						`Vision model: ${visionProvider}/${visionModelId}${current ? ` (${current.name})` : " (not found)"}`,
-						"info",
+				if (ctx.hasUI && modelStrings.length > 0) {
+					const current = visionProvider && visionModelId
+						? `${visionProvider}/${visionModelId}`
+						: undefined;
+					const selected = await ctx.ui.select(
+						current
+							? `Select vision model (current: ${current})`
+							: "Select vision model",
+						modelStrings,
 					);
+					if (!selected) {
+						ctx.ui.notify("Canceled vision model selection.", "warning");
+						return;
+					}
+					// Re-run handler with the selected model as args
+					args = selected;
 				} else {
-					ctx.ui.notify(
-						"No vision model configured. Usage: /vision-model <provider>/<model-id>",
-						"warning",
-					);
+					// Non-interactive fallback
+					if (visionProvider && visionModelId) {
+						const current = registry.find(visionProvider, visionModelId);
+						ctx.ui.notify(
+							`Vision model: ${visionProvider}/${visionModelId}${current ? ` (${current.name})` : " (not found)"}`,
+							"info",
+						);
+					} else {
+						ctx.ui.notify(
+							"No vision model configured. Usage: /vision-model <provider>/<model-id>",
+							"warning",
+						);
+					}
+					if (modelStrings.length > 0) {
+						ctx.ui.notify(
+							`Available vision models:\n${modelStrings.map((m) => `  ${m}`).join("\n")}`,
+							"info",
+						);
+					} else {
+						ctx.ui.notify(
+							"No configured vision-capable models found.",
+							"warning",
+						);
+					}
+					return;
 				}
-
-				if (visionModels.length > 0) {
-					const modelList = visionModels
-						.map((m) => `  ${m.provider}/${m.id} (${m.name})`)
-						.join("\n");
-					ctx.ui.notify(
-						`Available vision models:\n${modelList}`,
-						"info",
-					);
-				} else {
-					ctx.ui.notify(
-						"No vision-capable models found in registry.",
-						"warning",
-					);
-				}
-				return;
 			}
 
 			// Parse provider/model from args
