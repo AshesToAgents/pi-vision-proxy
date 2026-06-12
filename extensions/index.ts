@@ -118,12 +118,117 @@ export default function (pi: ExtensionAPI) {
 	let visionProvider: string | undefined;
 	let visionModelId: string | undefined;
 
+	let toolRegistered = false;
+
+	function maybeRegisterTool() {
+		if (toolRegistered || !visionProvider || !visionModelId) return;
+		toolRegistered = true;
+
+		pi.registerTool({
+			name: "vision_proxy",
+			label: "Vision Proxy",
+			description:
+				"Send an image to a vision-capable model with a prompt. Use this when the current model cannot see images. Accepts a file path.",
+			promptSnippet: "Describe or analyze an image using a vision model",
+			promptGuidelines: [
+				"Use vision_proxy when you need to analyze an image and the current model does not support vision (image input).",
+			],
+			parameters: Type.Object({
+				image: Type.String({
+					description: "Path to an image file",
+				}),
+				prompt: Type.String({
+					description: "The question or instruction about the image",
+				}),
+			}),
+
+			async execute(toolCallId, params, signal, onUpdate, ctx) {
+				onUpdate?.({ content: [{ type: "text", text: "Reading image..." }] });
+
+				let image: ImageContent;
+				try {
+					image = await readImageFile(params.image);
+				} catch (err: any) {
+					return {
+						content: [{ type: "text", text: `Failed to read image file: ${err.message}` }],
+						isError: true,
+					};
+				}
+
+				if (!visionProvider || !visionModelId) {
+					return {
+						content: [{ type: "text", text: "No vision model configured. Use /vision-model to set one." }],
+						isError: true,
+					};
+				}
+
+				const visionModel = ctx.modelRegistry.find(visionProvider, visionModelId);
+				if (!visionModel) {
+					return {
+						content: [{ type: "text", text: `Vision model ${visionProvider}/${visionModelId} not found. Use /vision-model to reconfigure.` }],
+						isError: true,
+					};
+				}
+
+				const auth = await ctx.modelRegistry.getApiKeyAndHeaders(visionModel);
+				if (!auth.ok) {
+					return {
+						content: [{ type: "text", text: `No API key for ${visionProvider}/${visionModelId}. Run /login or set the API key.` }],
+						isError: true,
+					};
+				}
+
+				onUpdate?.({ content: [{ type: "text", text: `Analyzing image with ${visionProvider}/${visionModelId}...` }] });
+
+				try {
+					const userMessage: Message = {
+						role: "user",
+						content: [{ type: "text", text: params.prompt }, image],
+						timestamp: Date.now(),
+					};
+
+					const visionContext: Context = {
+						systemPrompt:
+							"You are an image analysis assistant. Answer the user's question about the image precisely and thoroughly. Include all relevant visual details: text, numbers, labels, colors, layout, and structural elements.",
+						messages: [userMessage],
+						tools: [],
+					};
+
+					const result = await complete(visionModel, visionContext, {
+						signal,
+						apiKey: auth.apiKey,
+						headers: auth.headers,
+					});
+
+					const textParts: string[] = [];
+					for (const block of result.content) {
+						if (block.type === "text") {
+							textParts.push(block.text);
+						}
+					}
+
+					return {
+						content: [{ type: "text", text: textParts.join("\n") || "[Vision model returned no response]" }],
+						details: { model: `${visionProvider}/${visionModelId}` },
+					};
+				} catch (err: any) {
+					const msg = err instanceof Error ? err.message : String(err);
+					return {
+						content: [{ type: "text", text: `Vision proxy error: ${msg}` }],
+						isError: true,
+					};
+				}
+			},
+		});
+	}
+
 	// Load config on session start
 	pi.on("session_start", async (_event, ctx) => {
 		const config = await loadConfig();
 		if (config) {
 			visionProvider = config.visionProvider;
 			visionModelId = config.visionModelId;
+			maybeRegisterTool();
 		}
 		updateStatus(ctx);
 	});
@@ -228,6 +333,8 @@ export default function (pi: ExtensionAPI) {
 
 			visionProvider = provider;
 			visionModelId = modelId;
+
+			maybeRegisterTool();
 
 			// Persist to config file
 			await saveConfig({ visionProvider, visionModelId });
@@ -376,6 +483,7 @@ export default function (pi: ExtensionAPI) {
 	pi.on("tool_result", async (event, ctx) => {
 		if (!isReadToolResult(event)) return;
 		if (isVisionCapable(ctx.model)) return;
+		if (!visionProvider || !visionModelId) return;
 
 		const images = event.content.filter(
 			(c): c is ImageContent => c.type === "image",
@@ -407,104 +515,6 @@ export default function (pi: ExtensionAPI) {
 		});
 
 		return { content: newContent };
-	});
-
-	// --- vision_proxy tool ---
-	pi.registerTool({
-		name: "vision_proxy",
-		label: "Vision Proxy",
-		description:
-			"Send an image to a vision-capable model with a prompt. Use this when the current model cannot see images. Accepts a file path or base64-encoded image data.",
-		promptSnippet: "Describe or analyze an image using a vision model",
-		promptGuidelines: [
-			"Use vision_proxy when you need to analyze an image and the current model does not support vision (image input).",
-		],
-		parameters: Type.Object({
-			image: Type.String({
-				description: "Path to an image file",
-			}),
-			prompt: Type.String({
-				description: "The question or instruction about the image",
-			}),
-		}),
-
-		async execute(toolCallId, params, signal, onUpdate, ctx) {
-			onUpdate?.({ content: [{ type: "text", text: "Resolving image..." }] });
-
-			let image: ImageContent;
-			try {
-				image = await readImageFile(params.image);
-			} catch (err: any) {
-				return {
-					content: [{ type: "text", text: `Failed to read image file: ${err.message}` }],
-					isError: true,
-				};
-			}
-
-			if (!visionProvider || !visionModelId) {
-				return {
-					content: [{ type: "text", text: "No vision model configured. Use /vision-model to set one." }],
-					isError: true,
-				};
-			}
-
-			const visionModel = ctx.modelRegistry.find(visionProvider, visionModelId);
-			if (!visionModel) {
-				return {
-					content: [{ type: "text", text: `Vision model ${visionProvider}/${visionModelId} not found. Use /vision-model to reconfigure.` }],
-					isError: true,
-				};
-			}
-
-			const auth = await ctx.modelRegistry.getApiKeyAndHeaders(visionModel);
-			if (!auth.ok) {
-				return {
-					content: [{ type: "text", text: `No API key for ${visionProvider}/${visionModelId}. Run /login or set the API key.` }],
-					isError: true,
-				};
-			}
-
-			onUpdate?.({ content: [{ type: "text", text: `Analyzing image with ${visionProvider}/${visionModelId}...` }] });
-
-			try {
-				const userMessage: Message = {
-					role: "user",
-					content: [{ type: "text", text: params.prompt }, image],
-					timestamp: Date.now(),
-				};
-
-				const visionContext: Context = {
-					systemPrompt:
-						"You are an image analysis assistant. Answer the user's question about the image precisely and thoroughly. Include all relevant visual details: text, numbers, labels, colors, layout, and structural elements.",
-					messages: [userMessage],
-					tools: [],
-				};
-
-				const result = await complete(visionModel, visionContext, {
-					signal,
-					apiKey: auth.apiKey,
-					headers: auth.headers,
-				});
-
-				const textParts: string[] = [];
-				for (const block of result.content) {
-					if (block.type === "text") {
-						textParts.push(block.text);
-					}
-				}
-
-				return {
-					content: [{ type: "text", text: textParts.join("\n") || "[Vision model returned no response]" }],
-					details: { model: `${visionProvider}/${visionModelId}` },
-				};
-			} catch (err: any) {
-				const msg = err instanceof Error ? err.message : String(err);
-				return {
-					content: [{ type: "text", text: `Vision proxy error: ${msg}` }],
-					isError: true,
-				};
-			}
-		},
 	});
 
 	// --- Status indicator ---
