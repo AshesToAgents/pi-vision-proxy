@@ -15,18 +15,19 @@ import {
 	type ExtensionAPI,
 	type ExtensionContext,
 	getAgentDir,
-	type ImageContent,
 	isReadToolResult,
 } from "@earendil-works/pi-coding-agent";
 import {
 	type Api,
 	type Context,
+	type ImageContent,
 	type Message,
 	type Model,
-	complete,
+	type ProviderHeaders,
 	type TextContent,
 	type Usage,
 } from "@earendil-works/pi-ai";
+import { complete } from "@earendil-works/pi-ai/compat";
 import { Type } from "typebox";
 import { readFile, writeFile } from "node:fs/promises";
 import { extname, join } from "node:path";
@@ -60,7 +61,7 @@ async function describeImage(
 	image: ImageContent,
 	visionModel: Model<Api>,
 	apiKey: string | undefined,
-	headers: Record<string, string> | undefined,
+	headers: ProviderHeaders | undefined,
 	contextInfo: string | undefined,
 	signal?: AbortSignal,
 	onUsage?: (report: { provider: string; model: string; usage: Usage }) => void,
@@ -116,8 +117,11 @@ const MEDIA_TYPE_MAP: Record<string, string> = {
 async function readImageFile(filePath: string): Promise<ImageContent> {
 	const buf = await readFile(filePath);
 	const ext = extname(filePath).toLowerCase();
-	const mediaType = MEDIA_TYPE_MAP[ext] ?? "image/png";
-	return { type: "image", source: { type: "base64", mediaType, data: buf.toString("base64") } };
+	const mimeType = MEDIA_TYPE_MAP[ext] ?? "image/png";
+	// pi's ImageContent is the flat shape ({ type, data, mimeType }); pi-ai
+	// converts it to provider-specific formats (e.g. Anthropic's nested
+	// `source` object) when serializing the request.
+	return { type: "image", data: buf.toString("base64"), mimeType };
 }
 
 export default function (pi: ExtensionAPI) {
@@ -177,7 +181,7 @@ export default function (pi: ExtensionAPI) {
 			}),
 
 			async execute(toolCallId, params, signal, onUpdate, ctx) {
-				onUpdate?.({ content: [{ type: "text", text: "Reading image..." }] });
+				onUpdate?.({ content: [{ type: "text", text: "Reading image..." }], details: {} });
 
 				let image: ImageContent;
 				try {
@@ -185,6 +189,7 @@ export default function (pi: ExtensionAPI) {
 				} catch (err: any) {
 					return {
 						content: [{ type: "text", text: `Failed to read image file: ${err.message}` }],
+						details: {},
 						isError: true,
 					};
 				}
@@ -192,6 +197,7 @@ export default function (pi: ExtensionAPI) {
 				if (!visionProvider || !visionModelId) {
 					return {
 						content: [{ type: "text", text: "No vision model configured. Use /vision-model to set one." }],
+						details: {},
 						isError: true,
 					};
 				}
@@ -200,6 +206,7 @@ export default function (pi: ExtensionAPI) {
 				if (!visionModel) {
 					return {
 						content: [{ type: "text", text: `Vision model ${visionProvider}/${visionModelId} not found. Use /vision-model to reconfigure.` }],
+						details: {},
 						isError: true,
 					};
 				}
@@ -208,11 +215,12 @@ export default function (pi: ExtensionAPI) {
 				if (!auth.ok) {
 					return {
 						content: [{ type: "text", text: `No API key for ${visionProvider}/${visionModelId}. Run /login or set the API key.` }],
+						details: {},
 						isError: true,
 					};
 				}
 
-				onUpdate?.({ content: [{ type: "text", text: `Analyzing image with ${visionProvider}/${visionModelId}...` }] });
+				onUpdate?.({ content: [{ type: "text", text: `Analyzing image with ${visionProvider}/${visionModelId}...` }], details: {} });
 
 				try {
 					const userMessage: Message = {
@@ -256,6 +264,7 @@ export default function (pi: ExtensionAPI) {
 					const msg = err instanceof Error ? err.message : String(err);
 					return {
 						content: [{ type: "text", text: `Vision proxy error: ${msg}` }],
+						details: {},
 						isError: true,
 					};
 				}
@@ -501,6 +510,9 @@ export default function (pi: ExtensionAPI) {
 
 	// --- Intercept images in before_agent_start (catches extension-injected images) ---
 	pi.on("before_agent_start", async (event, ctx) => {
+		// Images ride the "user" variant; custom-triggered runs carry a message
+		// instead and have no top-level images field.
+		if (event.messageType !== "user") return;
 		if (!event.images || event.images.length === 0) {
 			return;
 		}

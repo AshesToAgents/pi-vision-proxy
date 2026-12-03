@@ -2,6 +2,7 @@
   "name": "pi-vision-proxy",
   "version": "1.0.0",
   "description": "Proxies images from non-vision-capable models to a selectable vision-capable model",
+  "type": "module",
   "keywords": ["pi-package"],
   "main": "extensions/index.ts",
   "pi": {
@@ -11,5 +12,11 @@
     "@earendil-works/pi-ai": "*",
     "@earendil-works/pi-coding-agent": "*",
     "typebox": "*"
+  },
+  "devDependencies": {
+    "typescript": "^5.8.0"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit"
   }
 }
