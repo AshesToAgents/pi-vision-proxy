@@ -25,6 +25,7 @@ import {
 	type Model,
 	complete,
 	type TextContent,
+	type Usage,
 } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
 import { readFile, writeFile } from "node:fs/promises";
@@ -62,6 +63,7 @@ async function describeImage(
 	headers: Record<string, string> | undefined,
 	contextInfo: string | undefined,
 	signal?: AbortSignal,
+	onUsage?: (report: { provider: string; model: string; usage: Usage }) => void,
 ): Promise<string> {
 	const contextSection = contextInfo
 		? `\n\nContext (why this image is being examined):\n${contextInfo}`
@@ -87,6 +89,10 @@ async function describeImage(
 		apiKey,
 		headers,
 	});
+
+	if (result.usage) {
+		onUsage?.({ provider: result.provider, model: result.model, usage: result.usage });
+	}
 
 	const textParts: string[] = [];
 	for (const block of result.content) {
@@ -119,6 +125,34 @@ export default function (pi: ExtensionAPI) {
 	let visionModelId: string | undefined;
 
 	let toolRegistered = false;
+
+	// Report vision-model usage both ways: the shared "model:usage" event (the
+	// cross-extension contract pi-token-tracker consumes) and pi.appendUsage
+	// (pi 1.8.0+), so the session's footer cost and /session stats count it.
+	function reportVisionUsage(
+		report: { provider: string; model: string; usage: Usage },
+		note: string,
+	): void {
+		pi.events.emit("model:usage", {
+			provider: report.provider,
+			model: report.model,
+			input: report.usage.input,
+			output: report.usage.output,
+			cacheRead: report.usage.cacheRead,
+			cacheWrite: report.usage.cacheWrite,
+		});
+		try {
+			pi.appendUsage({
+				kind: "vision-proxy",
+				provider: report.provider,
+				model: report.model,
+				usage: report.usage,
+				note,
+			});
+		} catch {
+			// Session usage stats unavailable; vision usage stays uncounted.
+		}
+	}
 
 	function maybeRegisterTool() {
 		if (toolRegistered || !visionProvider || !visionModelId) return;
@@ -199,6 +233,13 @@ export default function (pi: ExtensionAPI) {
 						apiKey: auth.apiKey,
 						headers: auth.headers,
 					});
+
+					if (result.usage) {
+						reportVisionUsage(
+							{ provider: result.provider, model: result.model, usage: result.usage },
+							"vision_proxy tool",
+						);
+					}
 
 					const textParts: string[] = [];
 					for (const block of result.content) {
@@ -425,6 +466,7 @@ export default function (pi: ExtensionAPI) {
 					auth.headers,
 					contextInfo,
 					ctx.signal,
+					(report) => reportVisionUsage(report, "image description"),
 				);
 				descriptions.push(`[Image description: ${desc}]`);
 			} catch (err: any) {
